@@ -31,7 +31,7 @@
   .open:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   footer { color: var(--muted); font-size: 0.85rem; }
   .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rule); }
-  .tab { background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; margin-bottom: -1px; }
+  .tab { white-space: nowrap; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; margin-bottom: -1px; }
   .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
   .tab:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .panel { display: grid; gap: 20px; }
@@ -50,6 +50,9 @@
   .opts label { display: flex; gap: 8px; align-items: center; }
   .opts select { font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 6px; }
   .opts input { accent-color: var(--accent); width: 1.05rem; height: 1.05rem; }
+  .ignored summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
+  .ignored pre { white-space: pre-wrap; font-size: 0.8rem; color: var(--muted); background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; max-height: 14rem; overflow: auto; }
+  .tabs { overflow-x: auto; }
   .lbl { font-weight: 600; font-size: 0.9rem; margin-bottom: -12px; }
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600&family=Source+Sans+3:wght@400;600&display=swap">
@@ -62,6 +65,7 @@
     <button class="tab" role="tab" id="tab-refs" aria-controls="panel-refs" aria-selected="true">References</button>
     <button class="tab" role="tab" id="tab-scratch" aria-controls="panel-scratch" aria-selected="false" tabindex="-1">Scratch</button>
     <button class="tab" role="tab" id="tab-lists" aria-controls="panel-lists" aria-selected="false" tabindex="-1">List Maker</button>
+    <button class="tab" role="tab" id="tab-labs" aria-controls="panel-labs" aria-selected="false" tabindex="-1">Labs</button>
   </div>
 
   <div class="panel" id="panel-refs" role="tabpanel" aria-labelledby="tab-refs">
@@ -185,11 +189,56 @@
     </div>
   </div>
 
+  <div class="panel" id="panel-labs" role="tabpanel" aria-labelledby="tab-labs" hidden>
+    <p class="lede">Paste results straight from the patient file. Test names, values, units, ranges and H/L flags are picked out; comments, footnotes, links and patient details are dropped. Everything runs on this page only, and pasted results are never saved.</p>
+    <div class="lbl">Pasted results</div>
+    <textarea id="lab-in" class="lm-text" spellcheck="false" autocomplete="off" placeholder="Paste lab results here…" aria-label="Pasted lab results"></textarea>
+    <div class="opts">
+      <label>Format
+        <select id="lab-format">
+          <option value="panel">By panel, one line each</option>
+          <option value="panel-single">By panel, single line</option>
+          <option value="lines">One test per line</option>
+          <option value="bullets">• One test per line</option>
+          <option value="single">All on one line</option>
+        </select>
+      </label>
+      <label>Names
+        <select id="lab-names">
+          <option value="abbr">Short (Na, SCr, Hgb)</option>
+          <option value="full">Full (Sodium, Creatinine)</option>
+        </select>
+      </label>
+      <label>Flags
+        <select id="lab-flags">
+          <option value="arrows">↑ ↓</option>
+          <option value="hl">(H) (L)</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="lab-units"> Units</label>
+      <label><input type="checkbox" id="lab-ranges"> Reference ranges</label>
+      <label><input type="checkbox" id="lab-dates" checked> Dates</label>
+      <label><input type="checkbox" id="lab-abn"> Abnormal only</label>
+      <label><input type="checkbox" id="lab-latest"> Latest result per test</label>
+      <label><input type="checkbox" id="lab-other" checked> Include unrecognized tests</label>
+    </div>
+    <div class="lbl">Clean list <span class="status" id="lab-count"></span></div>
+    <textarea id="lab-out" class="lm-text lm-out" readonly aria-label="Clean lab list"></textarea>
+    <div class="actions">
+      <button class="btn" id="lab-copy">Copy</button>
+      <button class="btn ghost" id="lab-to-scratch">Send to Scratch</button>
+      <button class="btn ghost" id="lab-clear">Clear</button>
+      <span class="status" id="lab-status" aria-live="polite"></span>
+    </div>
+    <details class="ignored" id="lab-ignored-wrap" hidden><summary>Lines left out (<span id="lab-ignored-n">0</span>), so you can check nothing was missed</summary><pre id="lab-ignored"></pre></details>
+  </div>
+
   <footer>Educational references for pharmacist practice. Confirm eligibility and product supply against the current Alberta Immunization Policy before administering.</footer>
 </main>
 <script>
 (function () {
-  var tabs = ['tab-refs', 'tab-scratch', 'tab-lists'].map(function (id) { return document.getElementById(id); });
+  var tabs = ['tab-refs', 'tab-scratch', 'tab-lists', 'tab-labs'].map(function (id) { return document.getElementById(id); });
   function show(tab) {
     tabs.forEach(function (t) {
       var on = t === tab;
@@ -345,6 +394,384 @@
   });
   $('lm-clear').addEventListener('click', function () { lmIn.value = ''; lmRender(); lmIn.focus(); });
   lmRender();
+
+  // ---- Labs: parse pasted results into a clean list ----
+  // Each row: key|Abbrev|Full name|Panel|Default unit|plausible min|plausible max|aliases (; separated, "!" = match case exactly)
+  var LAB_DEFS = [
+    'na|Na|Sodium|Lytes|mmol/L|90|200|sodium;!Na;!Na+;!NA+',
+    'k|K|Potassium|Lytes|mmol/L|1|10|potassium;!K;!K+',
+    'cl|Cl|Chloride|Lytes|mmol/L|50|150|chloride;!Cl;!CL;!Cl-',
+    'co2|HCO3|Bicarbonate|Lytes|mmol/L|2|60|bicarbonate;bicarb;hco3;total co2;co2 total;co2, total;tco2;carbon dioxide;!CO2',
+    'ag|AG|Anion gap|Lytes|mmol/L|-10|60|anion gap',
+    'urea|Urea|Urea|Renal|mmol/L|0.3|100|urea;bun;blood urea nitrogen',
+    'scr|SCr|Creatinine|Renal|µmol/L|10|2500|creatinine;creatinine, serum;serum creatinine;creat;scr;!Cr',
+    'egfr|eGFR|eGFR|Renal|mL/min/1.73m²|1|200|egfr;estimated gfr;gfr estimated;gfr, estimated;estimated glomerular filtration rate;gfr',
+    'ucr|UCr|Urine creatinine|Renal|mmol/L|0.5|60|urine creatinine;creatinine urine;creatinine, urine;creatinine random urine;creatinine, random urine',
+    'acr|ACR|Urine albumin:creatinine ratio|Renal|mg/mmol|0|2000|albumin creatinine ratio;albumin/creatinine ratio;albumin:creatinine ratio;albumin to creatinine ratio;microalbumin/creatinine ratio;urine acr;uacr;acr',
+    'urate|Urate|Uric acid|Renal|µmol/L|30|1500|uric acid;urate',
+    'glu|Glucose|Glucose|Glucose|mmol/L|0.5|60|glucose;glucose random;glucose, random;random glucose;glucose fasting;glucose, fasting;fasting glucose;fasting blood glucose;fbg;fpg;!GLU;!Glu',
+    'a1c|A1C|Hemoglobin A1C|Glucose|%|2|200|hemoglobin a1c;haemoglobin a1c;hba1c;hgb a1c;a1c;glycated hemoglobin;glycosylated hemoglobin',
+    'ca|Ca|Calcium|Ca/Mg/PO4|mmol/L|0.5|5|calcium;calcium, total;total calcium;!Ca',
+    'cca|Corr Ca|Corrected calcium|Ca/Mg/PO4|mmol/L|0.5|5|corrected calcium;calcium corrected;calcium, corrected;albumin corrected calcium',
+    'ica|iCa|Ionized calcium|Ca/Mg/PO4|mmol/L|0.3|3|ionized calcium;ionised calcium;calcium, ionized;calcium ionized;ica',
+    'mg|Mg|Magnesium|Ca/Mg/PO4|mmol/L|0.1|5|magnesium;!Mg',
+    'po4|PO4|Phosphate|Ca/Mg/PO4|mmol/L|0.1|6|phosphate;phosphorus;po4;phos',
+    'alt|ALT|ALT|Liver|U/L|1|20000|alt;alanine aminotransferase;alanine transaminase;sgpt',
+    'ast|AST|AST|Liver|U/L|1|20000|ast;aspartate aminotransferase;aspartate transaminase;sgot',
+    'alp|ALP|Alkaline phosphatase|Liver|U/L|1|5000|alp;alkaline phosphatase;alk phos',
+    'ggt|GGT|GGT|Liver|U/L|1|5000|ggt;gamma gt;gamma-gt;gamma-glutamyl transferase;gamma glutamyl transferase;gamma glutamyltransferase;gamma-glutamyltransferase',
+    'tbili|T bili|Total bilirubin|Liver|µmol/L|1|1000|total bilirubin;bilirubin total;bilirubin, total;bilirubin;t bili;tbili;t. bili',
+    'dbili|D bili|Direct bilirubin|Liver|µmol/L|0|800|direct bilirubin;bilirubin direct;bilirubin, direct;conjugated bilirubin;bilirubin, conjugated;d bili;dbili',
+    'alb|Alb|Albumin|Liver|g/L|5|70|albumin;albumin, serum;serum albumin;alb',
+    'tp|TP|Total protein|Liver|g/L|20|130|total protein;protein, total;protein total',
+    'lipase|Lipase|Lipase|Liver|U/L|1|20000|lipase',
+    'inr|INR|INR|Coag||0.5|15|inr;international normalized ratio',
+    'pt|PT|Prothrombin time|Coag|s|5|150|prothrombin time;protime;!PT',
+    'ptt|aPTT|aPTT|Coag|s|10|250|aptt;ptt;partial thromboplastin time;activated partial thromboplastin time',
+    'fib|Fibrinogen|Fibrinogen|Coag|g/L|0.2|15|fibrinogen',
+    'wbc|WBC|White blood cells|CBC|×10⁹/L|0.01|500|wbc;white blood cells;white blood cell count;white cell count;wbc count;leukocytes;leukocyte count;leucocytes',
+    'rbc|RBC|Red blood cells|CBC|×10¹²/L|0.5|10|rbc;red blood cells;red blood cell count;red cell count;erythrocytes',
+    'hgb|Hgb|Hemoglobin|CBC|g/L|20|250|hemoglobin;haemoglobin;hgb;!Hb;!HB',
+    'hct|Hct|Hematocrit|CBC|L/L|0.05|80|hematocrit;haematocrit;hct',
+    'mcv|MCV|MCV|CBC|fL|40|150|mcv;mean corpuscular volume;mean cell volume',
+    'mch|MCH|MCH|CBC|pg|10|60|mch;mean corpuscular hemoglobin;mean cell hemoglobin',
+    'mchc|MCHC|MCHC|CBC|g/L|200|450|mchc;mean corpuscular hemoglobin concentration;mean cell hemoglobin concentration',
+    'rdw|RDW|RDW|CBC|%|5|40|rdw;red cell distribution width;rdw-cv',
+    'plt|Plt|Platelets|CBC|×10⁹/L|1|3000|platelets;platelet count;plt;plts',
+    'mpv|MPV|MPV|CBC|fL|4|20|mpv;mean platelet volume',
+    'neut|Neut|Neutrophils|CBC|×10⁹/L|0|200|neutrophils;neutrophil count;neutrophils absolute;absolute neutrophil count;neut;neuts;anc;segs',
+    'lymph|Lymph|Lymphocytes|CBC|×10⁹/L|0|500|lymphocytes;lymphocyte count;lymph;lymphs',
+    'mono|Mono|Monocytes|CBC|×10⁹/L|0|100|monocytes;monocyte count;mono;monos',
+    'eos|Eos|Eosinophils|CBC|×10⁹/L|0|100|eosinophils;eosinophil count;eos',
+    'baso|Baso|Basophils|CBC|×10⁹/L|0|50|basophils;basophil count;baso;basos',
+    'retic|Retic|Reticulocytes|CBC|×10⁹/L|0|1000|reticulocytes;reticulocyte count;retic count;retic',
+    'ferritin|Ferritin|Ferritin|Iron & vitamins|µg/L|1|100000|ferritin',
+    'iron|Fe|Iron|Iron & vitamins|µmol/L|1|100|iron;serum iron;iron, serum;!Fe',
+    'tsat|TSAT|Transferrin saturation|Iron & vitamins|%|0|100|transferrin saturation;iron saturation;tsat;saturation',
+    'tibc|TIBC|TIBC|Iron & vitamins|µmol/L|10|150|tibc;total iron binding capacity',
+    'transferrin|Transferrin|Transferrin|Iron & vitamins|g/L|0.5|6|transferrin',
+    'b12|B12|Vitamin B12|Iron & vitamins|pmol/L|20|10000|vitamin b12;vit b12;b12;cobalamin;cyanocobalamin',
+    'folate|Folate|Folate|Iron & vitamins|nmol/L|1|200|folate;folic acid;serum folate;rbc folate',
+    'vitd|Vit D|25-OH vitamin D|Iron & vitamins|nmol/L|5|1000|25-hydroxyvitamin d;25-hydroxy vitamin d;25 hydroxy vitamin d;25-oh vitamin d;25 oh vitamin d;25-oh d;vitamin d, 25-hydroxy;vitamin d;vit d',
+    'tsh|TSH|TSH|Thyroid|mIU/L|0.001|200|tsh;thyroid stimulating hormone;thyrotropin',
+    'ft4|Free T4|Free T4|Thyroid|pmol/L|1|150|free t4;ft4;t4, free;t4 free;free thyroxine',
+    'ft3|Free T3|Free T3|Thyroid|pmol/L|0.5|50|free t3;ft3;t3, free;t3 free;free triiodothyronine',
+    'tc|TC|Total cholesterol|Lipids|mmol/L|0.5|30|cholesterol, total;total cholesterol;cholesterol total;cholesterol;chol;!TC',
+    'ldl|LDL|LDL cholesterol|Lipids|mmol/L|0.05|20|low density lipoprotein cholesterol;low density lipoprotein;ldl cholesterol;ldl-c;ldl-cholesterol;ldl',
+    'hdl|HDL|HDL cholesterol|Lipids|mmol/L|0.05|6|high density lipoprotein cholesterol;high density lipoprotein;hdl cholesterol;hdl-c;hdl-cholesterol;hdl',
+    'nonhdl|non-HDL|Non-HDL cholesterol|Lipids|mmol/L|0.1|25|non high density lipoprotein cholesterol;non-high density lipoprotein cholesterol;non high density lipoprotein;non-hdl cholesterol;non hdl cholesterol;non-hdl-c;non-hdl;non hdl',
+    'tg|TG|Triglycerides|Lipids|mmol/L|0.1|100|triglycerides;triglyceride;trig;trigs;!TG',
+    'tchdl|TC/HDL|TC:HDL ratio|Lipids||0.5|20|cholesterol/hdl ratio;chol/hdl ratio;total cholesterol/hdl ratio;tc/hdl ratio;tc:hdl ratio;tc/hdl;cholesterol:hdl ratio',
+    'apob|ApoB|Apolipoprotein B|Lipids|g/L|0.1|5|apolipoprotein b;apo b;apob',
+    'lpa|Lp(a)|Lipoprotein(a)|Lipids|nmol/L|0|1000|lipoprotein (a);lipoprotein(a);lipoprotein a;lp(a);lpa',
+    'fast|Fasting|Hours fasting|Lipids|h|0|72|hours fasting;fasting hours;hours of fasting;fasting time',
+    'trop|Troponin|Troponin|Cardiac|ng/L|0|100000|high sensitivity troponin t;high sensitivity troponin i;high sensitivity troponin;hs troponin t;hs troponin i;hs-troponin;hs troponin;troponin t;troponin i;troponin;hs-tnt;hs-tni;hstnt;hstni;tnt;tni',
+    'bnp|BNP|BNP|Cardiac|ng/L|0|50000|bnp;b-type natriuretic peptide;brain natriuretic peptide',
+    'ntprobnp|NT-proBNP|NT-proBNP|Cardiac|ng/L|0|100000|nt-probnp;nt probnp;ntprobnp;n-terminal pro-bnp;n-terminal probnp',
+    'ck|CK|Creatine kinase|Cardiac|U/L|1|500000|creatine kinase;cpk;!CK',
+    'crp|CRP|CRP|Inflammatory|mg/L|0|1000|c-reactive protein;c reactive protein;hs-crp;hscrp;high sensitivity crp;crp',
+    'esr|ESR|ESR|Inflammatory|mm/h|0|200|esr;erythrocyte sedimentation rate;sed rate',
+    'pct|PCT|Procalcitonin|Inflammatory|µg/L|0|1000|procalcitonin;!PCT',
+    'lactate|Lactate|Lactate|Inflammatory|mmol/L|0.1|30|lactate;lactic acid',
+    'psa|PSA|PSA|Other|µg/L|0|10000|psa;prostate specific antigen;prostate-specific antigen',
+    'dig|Digoxin|Digoxin|Drug levels|nmol/L|0.1|20|digoxin;dig level',
+    'li|Lithium|Lithium|Drug levels|mmol/L|0.05|10|lithium;!Li',
+    'vanc|Vanco|Vancomycin|Drug levels|mg/L|1|150|vancomycin;vanco;vanc',
+    'gent|Gent|Gentamicin|Drug levels|mg/L|0.1|50|gentamicin;gent',
+    'tobra|Tobra|Tobramycin|Drug levels|mg/L|0.1|50|tobramycin;tobra',
+    'phenytoin|Phenytoin|Phenytoin|Drug levels|µmol/L|1|400|phenytoin;dilantin',
+    'vpa|VPA|Valproic acid|Drug levels|µmol/L|10|2000|valproic acid;valproate;vpa',
+    'cbz|CBZ|Carbamazepine|Drug levels|µmol/L|1|200|carbamazepine;cbz',
+    'tac|Tacrolimus|Tacrolimus|Drug levels|µg/L|0.5|100|tacrolimus;fk506'
+  ];
+  var PANELS = ['Lytes', 'Renal', 'Glucose', 'Ca/Mg/PO4', 'Liver', 'Coag', 'CBC', 'Iron & vitamins', 'Thyroid', 'Lipids', 'Cardiac', 'Inflammatory', 'Drug levels', 'Other'];
+  var DIFF = { neut: 1, lymph: 1, mono: 1, eos: 1, baso: 1, retic: 1 };
+  var defs = LAB_DEFS.map(function (row, i) {
+    var f = row.split('|');
+    return { key: f[0], abbr: f[1], full: f[2], panel: f[3], unit: f[4], min: +f[5], max: +f[6], aliases: f[7].split(';'), order: i };
+  });
+  function rx(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'); }
+  var aliasCI = {}, aliasCS = {}, ciList = [], csList = [];
+  defs.forEach(function (d) {
+    d.aliases.forEach(function (a) {
+      if (a.charAt(0) === '!') { a = a.slice(1); aliasCS[a] = d; csList.push(a); }
+      else { aliasCI[a.toLowerCase()] = d; ciList.push(a); }
+    });
+  });
+  function byLen(a, b) { return b.length - a.length; }
+  function aliasRe(list, flags) {
+    return new RegExp('(?<![A-Za-z0-9])(' + list.sort(byLen).map(rx).join('|') + ')(?![A-Za-z])', flags);
+  }
+  var RE_CI = aliasRe(ciList, 'gi'), RE_CS = aliasRe(csList, 'g');
+  function lookup(text, cs) {
+    var t = text.replace(/\s+/g, ' ');
+    return cs ? aliasCS[t] : aliasCI[t.toLowerCase()];
+  }
+
+  var UNIT_SRC = '(?:[µμu]mol|mmol|nmol|pmol)\\/L|mmol\\/mol|mg\\/mmol|(?:m|µ|μ|u|n|p)?g\\/(?:L|dL|mL)|(?:m|µ|μ|u)?I?U\\/(?:L|mL)|mU\\/L|mL\\/min(?:\\/1\\.73\\s?m(?:2|²|\\^2))?|(?:x|×|X)?\\s?10\\s?(?:\\^|E|e|\\*\\*?)?\\s?(?:9|12|⁹|¹²)\\s?\\/L|fL|fl|pg|L\\/L|mm\\/hr?|sec(?:onds)?|hours?|hour\\(s\\)|%';
+  var UNIT_START = new RegExp('^\\s*(' + UNIT_SRC + ')(?![A-Za-z])');
+  var UNIT_ANY = new RegExp('(?:^|[\\s(\\[])(' + UNIT_SRC + ')(?![A-Za-z])');
+  var RANGE_SRC = '[<>≤≥]=?\\s*\\d+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*(?:-|–|—|to)\\s*\\d+(?:\\.\\d+)?';
+  var RANGE_START = new RegExp('^\\s*[(\\[]?\\s*(\\d+(?:\\.\\d+)?\\s*(?:-|–|—|to)\\s*\\d+(?:\\.\\d+)?)\\s*[)\\]]?');
+  var RANGE_ANY = new RegExp('(' + RANGE_SRC + ')');
+  var FILLER = /^(?:serum|plasma|blood|whole blood|random|fasting|non-fasting|nonfasting|result|results|level|levels|count|total|trough|peak|pre|post|calculated|calc|measured|abs|absolute|auto|automated|value|conc|concentration|venous|arterial|poct|point of care|quantitative|quant|ser|bld|S|P|B)\b\.?/i;
+  var FLAG_START = /^(HH|LL|H|L|HI|LO|High|HIGH|Low|LOW|Critical|CRITICAL|Crit|CRIT|Abnormal|ABNORMAL|Abn|ABN)(?![A-Za-z])/;
+  var FLAG_ANY = /(?:^|[\s(\[|,])(HH|LL|H|L|HI|LO|Hi|Lo|High|HIGH|Low|LOW|Critical|CRITICAL|Crit|CRIT|Abnormal|ABNORMAL|Abn|ABN|A)(?=$|[\s)\]|,*!])/;
+  var SKIP_LINE = /^\s*(comments?|notes?|interpretation|reference range|ref\.? range|specimen|performed|ordering|ordered by|authori[sz]ed|verified|reported|received|result status|status|method|please|this test|disclaimer|footnote|page \d|test\s+result)/i;
+
+  var MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+  var MON_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var MON_SRC = '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)[a-z]*\\.?';
+  var DATE_RES = [
+    [new RegExp('\\b(\\d{4})[-/. ]' + MON_SRC + '[-/. ](\\d{1,2})\\b', 'i'), function (m) { return [+m[1], MON[m[2].toLowerCase()], +m[3]]; }],
+    [/\b(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})\b/, function (m) { return [+m[1], +m[2], +m[3]]; }],
+    [new RegExp('\\b(\\d{1,2})[-/ ]' + MON_SRC + '[-/ ,]+(\\d{4})\\b', 'i'), function (m) { return [+m[3], MON[m[2].toLowerCase()], +m[1]]; }],
+    [new RegExp('\\b' + MON_SRC + '\\s+(\\d{1,2}),?\\s+(\\d{4})\\b', 'i'), function (m) { return [+m[3], MON[m[1].toLowerCase()], +m[2]]; }],
+    [/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/, function (m) { return null; }]
+  ];
+  var TIME_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AaPp]\.?[Mm]\.?|h|hrs?)?(?!\d)/g;
+  function takeDate(line) {
+    var found = null;
+    DATE_RES.forEach(function (pair) {
+      var m;
+      while ((m = line.match(pair[0]))) {
+        var ymd = pair[1](m);
+        if (!found) {
+          if (ymd && ymd[1] >= 1 && ymd[1] <= 12 && ymd[2] >= 1 && ymd[2] <= 31) {
+            found = { label: ymd[0] + '-' + MON_NAMES[ymd[1] - 1] + '-' + ('0' + ymd[2]).slice(-2), sort: ymd[0] * 10000 + ymd[1] * 100 + ymd[2] };
+          } else found = { label: m[0], sort: null };
+        }
+        line = line.replace(m[0], ' ');
+      }
+    });
+    return { line: line.replace(TIME_RE, ' '), date: found };
+  }
+
+  function normUnit(u) {
+    if (!u) return '';
+    u = u.replace(/\s+/g, '');
+    if (/^(?:x|×|X)?10(?:\^|E|e|\*\*?)?(?:9|⁹)\/L$/.test(u)) return '×10⁹/L';
+    if (/^(?:x|×|X)?10(?:\^|E|e|\*\*?)?(?:12|¹²)\/L$/.test(u)) return '×10¹²/L';
+    if (/^mL\/min\/1\.73/.test(u)) return 'mL/min/1.73m²';
+    if (/^hour/.test(u)) return 'h';
+    if (/^sec/.test(u)) return 's';
+    if (u === 'fl') return 'fL';
+    if (u === 'mm/hr') return 'mm/h';
+    return u.replace(/^[uμ](?=mol|g)/, 'µ');
+  }
+
+  // Read what follows a test name: value, unit, range, flag.
+  function readResult(seg, def) {
+    var rest = seg, unit = '', pct = false, flag = '', range = '', m, guard = 0;
+    while (guard++ < 20) {
+      rest = rest.replace(/^[\s:=#\-–—|,]+/, '');
+      if ((m = rest.match(/^\(([^()]*(?:\([^()]*\))?[^()]*)\)/))) {
+        var inner = m[1].trim();
+        var um = inner.match(UNIT_START);
+        if (um && um[0].trim() === inner) unit = um[1];
+        rest = rest.slice(m[0].length); continue;
+      }
+      if ((m = rest.match(/^%/))) { pct = true; rest = rest.slice(1); continue; }
+      if ((m = rest.match(FLAG_START)) && /^\s*[<>≤≥]?\s*\d/.test(rest.slice(m[0].length))) { flag = m[1]; rest = rest.slice(m[0].length); continue; }
+      if ((m = rest.match(FILLER))) { rest = rest.slice(m[0].length); continue; }
+      if ((m = rest.match(UNIT_START)) && /^\s*[(\[<>≤≥]?\s*\d/.test(rest.slice(m[0].length))) { unit = m[1]; rest = rest.slice(m[0].length); continue; }
+      if ((m = rest.match(RANGE_START)) && /\d/.test(rest.slice(m[0].length))) { range = m[1]; rest = rest.slice(m[0].length); continue; }
+      break;
+    }
+    m = rest.match(/^([<>≤≥]=?)?\s*(\d+(?:\.\d+)?|\.\d+)(?![\d\/])/);
+    if (!m) return null;
+    var num = parseFloat(m[2]);
+    var value = (m[1] || '') + m[2];
+    rest = rest.slice(m[0].length);
+    if ((m = rest.match(/^\s*%/)) && def && DIFF[def.key]) { pct = true; rest = rest.slice(m[0].length); }
+    if (!unit && (m = rest.match(UNIT_ANY))) unit = m[1];
+    var noUnits = rest.replace(new RegExp(UNIT_SRC, 'g'), ' ');
+    if (!range && (m = noUnits.match(RANGE_ANY))) range = m[1];
+    var noRange = range ? noUnits.replace(range, ' ') : noUnits;
+    if (!flag && (m = noRange.match(FLAG_ANY))) flag = m[1];
+    if (!flag && /\*/.test(noRange)) flag = '*';
+    unit = normUnit(unit);
+    if (unit === '%' && def && DIFF[def.key]) pct = true;
+    return { value: value, num: num, cmp: /[<>≤≥]/.test(value), unit: unit, pct: pct, range: range.replace(/\s+/g, '').replace(/(\d)(-|–|—|to)(\d)/, '$1–$3'), flag: flag };
+  }
+
+  function direction(r) {
+    var f = (r.flag || '').toUpperCase();
+    if (/^(HH|H|HI|HIGH)$/.test(f)) return 'up';
+    if (/^(LL|L|LO|LOW)$/.test(f)) return 'down';
+    var dir = '';
+    if (r.range && !r.cmp) {
+      var m;
+      if ((m = r.range.match(/^(\d+(?:\.\d+)?)[–](\d+(?:\.\d+)?)$/))) dir = r.num > +m[2] ? 'up' : r.num < +m[1] ? 'down' : '';
+      else if ((m = r.range.match(/^([<≤])=?(\d+(?:\.\d+)?)$/))) dir = (m[1] === '<' && !/=/.test(r.range) ? r.num >= +m[2] : r.num > +m[2]) ? 'up' : '';
+      else if ((m = r.range.match(/^([>≥])=?(\d+(?:\.\d+)?)$/))) dir = (m[1] === '>' && !/=/.test(r.range) ? r.num <= +m[2] : r.num < +m[2]) ? 'down' : '';
+    }
+    if (!dir && f) dir = 'abn';
+    return dir;
+  }
+
+  function findMatches(line) {
+    var all = [], m;
+    [[RE_CI, false], [RE_CS, true]].forEach(function (p) {
+      p[0].lastIndex = 0;
+      while ((m = p[0].exec(line))) all.push({ index: m.index, end: m.index + m[0].length, text: m[0], def: lookup(m[0], p[1]) });
+    });
+    all.sort(function (a, b) { return a.index - b.index || (b.end - b.index) - (a.end - a.index); });
+    var out = [], lastEnd = -1;
+    all.forEach(function (x) { if (x.def && x.index >= lastEnd) { out.push(x); lastEnd = x.end; } });
+    return out;
+  }
+
+  var OK_PREFIX = /^[\s\-•*·>#\d.):|]*$/;
+  var LABEL_PREFIX = /^\s*[A-Za-z][A-Za-z /&]{0,24}:\s*$/;
+  var GENERIC = new RegExp('^\\s*([A-Za-z][A-Za-z0-9 ()\\-\\/,.\'+]{1,40}?)\\s*[:=\\t ]\\s*([<>≤≥]=?\\s*\\d+(?:\\.\\d+)?)\\s*[(\\[]?\\s*(' + UNIT_SRC + ')(?![A-Za-z])');
+
+  function parseLine(line, includeOther) {
+    var matches = findMatches(line), res = [], chained = false;
+    for (var i = 0; i < matches.length; i++) {
+      var mt = matches[i];
+      var prevEnd = i ? matches[i - 1].end : 0;
+      if (i === 0) {
+        var pre = line.slice(0, mt.index);
+        if (!OK_PREFIX.test(pre) && !LABEL_PREFIX.test(pre)) break;
+      } else if (!chained) break;
+      var seg = line.slice(mt.end, i + 1 < matches.length ? matches[i + 1].index : line.length);
+      var r = readResult(seg, mt.def);
+      if (r && (r.num < mt.def.min || r.num > mt.def.max)) r = null;
+      if (r) { r.def = mt.def; res.push(r); chained = true; } else chained = false;
+    }
+    if (!res.length && !matches.length && includeOther) {
+      var g = line.match(GENERIC);
+      if (g && !SKIP_LINE.test(line)) {
+        var name = g[1].replace(/[\s,.:;(\-]+$/, '').trim();
+        var r2 = readResult(line.slice(g.index + g[1].length), null);
+        if (r2 && name.split(/\s+/).length <= 6) {
+          r2.def = { key: 'other:' + name.toLowerCase(), abbr: name, full: name, panel: 'Other', unit: '', order: 1000 };
+          res.push(r2);
+        }
+      }
+    }
+    return { results: res, matches: matches };
+  }
+
+  function parseLabs(text, includeOther) {
+    var raw = text.replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ').split('\n');
+    var results = [], ignored = [], ctxDate = null, seq = 0;
+    for (var i = 0; i < raw.length; i++) {
+      var orig = raw[i];
+      if (!orig.trim()) continue;
+      if (SKIP_LINE.test(orig)) { ignored.push(orig.trim()); continue; }
+      var dt = takeDate(orig), line = dt.line;
+      var p = parseLine(line, includeOther);
+      // A test name wrapped onto two lines, or a value on the next line
+      if (!p.results.length && p.matches.length && i + 1 < raw.length && !/\t/.test(line) && line.trim().split(/\s+/).length <= 6) {
+        var nxt = takeDate(raw[i + 1]);
+        if (nxt.line.trim().split(/\s+/).length <= 12) {
+          var merged = parseLine(line.replace(/\s+$/, '') + ' ' + nxt.line.replace(/^\s+/, ''), includeOther);
+          if (merged.results.length && merged.matches[0].index === p.matches[0].index) {
+            p = merged; dt.date = dt.date || nxt.date; i++;
+          }
+        }
+      }
+      if (p.results.length) {
+        p.results.forEach(function (r) { r.date = dt.date || ctxDate; r.seq = seq++; results.push(r); });
+      } else {
+        if (dt.date && !/\b(DOB|D\.O\.B|birth|born|PHN|HCN|ULI|MRN|age)\b/i.test(orig) && line.replace(/[^A-Za-z0-9]/g, '').length < 40) ctxDate = dt.date;
+        ignored.push(orig.trim());
+      }
+    }
+    return { results: results, ignored: ignored };
+  }
+
+  var labIn = $('lab-in'), labOut = $('lab-out');
+  var labOpts = ['lab-format', 'lab-names', 'lab-flags', 'lab-units', 'lab-ranges', 'lab-dates', 'lab-abn', 'lab-latest', 'lab-other'];
+  var LABKEY = 'pharmref-labs-opts';
+  try {
+    var lo = JSON.parse(localStorage.getItem(LABKEY) || '{}');
+    labOpts.forEach(function (id) { if (id in lo) { var el = $(id); el.type === 'checkbox' ? el.checked = lo[id] : el.value = lo[id]; } });
+  } catch (e) {}
+  function labSaveOpts() {
+    var o = {}; labOpts.forEach(function (id) { var el = $(id); o[id] = el.type === 'checkbox' ? el.checked : el.value; });
+    try { localStorage.setItem(LABKEY, JSON.stringify(o)); } catch (e) {}
+  }
+
+  function labRender() {
+    var fmt = $('lab-format').value, full = $('lab-names').value === 'full', flags = $('lab-flags').value;
+    var showUnits = $('lab-units').checked, showRanges = $('lab-ranges').checked, showDates = $('lab-dates').checked;
+    var parsed = parseLabs(labIn.value, $('lab-other').checked);
+    var list = parsed.results;
+    list.forEach(function (r) { r.dir = direction(r); r.id = r.def.key + (r.pct ? '%' : ''); });
+    if ($('lab-latest').checked) {
+      var best = {};
+      list.forEach(function (r) {
+        var b = best[r.id];
+        if (!b || (r.date && r.date.sort && (!b.date || !b.date.sort || r.date.sort > b.date.sort))) best[r.id] = r;
+      });
+      list = list.filter(function (r) { return best[r.id] === r; });
+    }
+    if ($('lab-abn').checked) list = list.filter(function (r) { return r.dir; });
+
+    function item(r) {
+      var name = full ? r.def.full : r.def.abbr;
+      if (r.pct) name += ' %';
+      var unit = r.pct ? '' : (r.unit || r.def.unit);
+      var s = name + ' ' + r.value;
+      if ((showUnits || r.def.key === 'fast') && unit) s += (unit === '%' ? '' : ' ') + unit;
+      if (flags === 'arrows' && r.dir) s += r.dir === 'up' ? ' ↑' : r.dir === 'down' ? ' ↓' : ' *';
+      if (flags === 'hl' && r.dir) s += r.dir === 'up' ? ' (H)' : r.dir === 'down' ? ' (L)' : ' (abn)';
+      if (showRanges && r.range) s += ' [' + r.range + ']';
+      return s;
+    }
+    function sortItems(a, b) { return a.def.order - b.def.order || (a.pct - b.pct) || a.seq - b.seq; }
+
+    var groups = [], byDate = {};
+    list.forEach(function (r) {
+      var k = showDates && r.date ? r.date.label : '';
+      if (!(k in byDate)) { byDate[k] = { label: k, sort: r.date && r.date.sort, items: [] }; groups.push(byDate[k]); }
+      byDate[k].items.push(r);
+    });
+    groups.sort(function (a, b) { return (b.sort || 0) - (a.sort || 0); });
+
+    var blocks = groups.map(function (g) {
+      var items = g.items.slice().sort(sortItems), body;
+      if (fmt === 'panel' || fmt === 'panel-single') {
+        var panels = [];
+        PANELS.forEach(function (p) {
+          var inP = items.filter(function (r) { return r.def.panel === p; });
+          if (inP.length) panels.push(p + ': ' + inP.map(item).join(', '));
+        });
+        body = fmt === 'panel' ? panels.join('\n') : panels.join('; ');
+      } else if (fmt === 'single') body = items.map(item).join(', ');
+      else body = items.map(function (r) { return (fmt === 'bullets' ? '• ' : '') + item(r); }).join('\n');
+      if (!g.label) return body;
+      return (fmt === 'single' || fmt === 'panel-single') ? g.label + ': ' + body : g.label + '\n' + body;
+    });
+    var oneLine = fmt === 'single' || fmt === 'panel-single';
+    labOut.value = blocks.join(oneLine ? ' | ' : '\n\n');
+
+    var n = list.length, ig = parsed.ignored;
+    $('lab-count').textContent = labIn.value.trim() ? '· ' + n + (n === 1 ? ' result' : ' results') : '';
+    $('lab-ignored-n').textContent = ig.length;
+    $('lab-ignored').textContent = ig.join('\n');
+    $('lab-ignored-wrap').hidden = !ig.length;
+    labSaveOpts();
+  }
+  labIn.addEventListener('input', labRender);
+  labOpts.forEach(function (id) { $(id).addEventListener('change', labRender); });
+  function labSay(m) { $('lab-status').textContent = m; clearTimeout(labSay.t); labSay.t = setTimeout(function () { $('lab-status').textContent = ''; }, 2500); }
+  $('lab-copy').addEventListener('click', function () {
+    if (!labOut.value) { labSay('Nothing to copy'); return; }
+    var done = function () { labSay('Copied'); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(labOut.value).then(done, function () { labOut.select(); document.execCommand('copy'); done(); });
+    else { labOut.select(); document.execCommand('copy'); done(); }
+  });
+  $('lab-to-scratch').addEventListener('click', function () {
+    if (!labOut.value) { labSay('Nothing to send'); return; }
+    box.value = box.value ? box.value + '\n\n' + labOut.value : labOut.value; save(); show(tabs[1]); box.focus();
+  });
+  $('lab-clear').addEventListener('click', function () { labIn.value = ''; labRender(); labIn.focus(); });
+  window.__parseLabs = parseLabs;
+  labRender();
 })();
 </script>
 </body>
