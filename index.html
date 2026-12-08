@@ -30,12 +30,32 @@
   .open { justify-self: start; background: var(--accent); color: var(--accent-ink); text-decoration: none; font-weight: 600; padding: 8px 14px; border-radius: 6px; }
   .open:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   footer { color: var(--muted); font-size: 0.85rem; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rule); }
+  .tab { background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; margin-bottom: -1px; }
+  .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+  .tab:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .panel { display: grid; gap: 20px; }
+  .panel[hidden] { display: none; }
+  #scratch-text { width: 100%; box-sizing: border-box; min-height: 18rem; resize: vertical; background: var(--surface); color: var(--fg); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; font: inherit; line-height: 1.5; }
+  #scratch-text:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn { background: var(--accent); color: var(--accent-ink); border: 0; font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 6px; cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--fg); border: 1px solid var(--rule); }
+  .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .status { color: var(--muted); font-size: 0.85rem; }
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600&family=Source+Sans+3:wght@400;600&display=swap">
 </head>
 <body>
 <main>
   <h1>Vaccine Reference Library</h1>
+
+  <div class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab" role="tab" id="tab-refs" aria-controls="panel-refs" aria-selected="true">References</button>
+    <button class="tab" role="tab" id="tab-scratch" aria-controls="panel-scratch" aria-selected="false" tabindex="-1">Scratch</button>
+  </div>
+
+  <div class="panel" id="panel-refs" role="tabpanel" aria-labelledby="tab-refs">
   <p class="lede">Pharmacist evidence briefs: Alberta 2026–27 respiratory-season vaccines, plus other clinical references. Each link opens the PDF directly; use your browser's download button to save it.</p>
 
   <section class="doc">
@@ -94,7 +114,100 @@
     <a class="open" href="Vaccine_Reference_Alberta_2026-27.pdf" target="_blank" rel="noopener">Open PDF</a>
   </section>
 
+  </div>
+
+  <div class="panel" id="panel-scratch" role="tabpanel" aria-labelledby="tab-scratch" hidden>
+    <p class="lede">Paste or type a note, then press Convert to flatten it to one line of plain text: no bullets, numbering, headings, bold or line breaks.</p>
+    <textarea id="scratch-text" spellcheck="true" placeholder="Paste notes here…" aria-label="Scratch note"></textarea>
+    <div class="actions">
+      <button class="btn" id="btn-convert">Convert</button>
+      <button class="btn ghost" id="btn-copy">Copy</button>
+      <button class="btn ghost" id="btn-undo" disabled>Undo convert</button>
+      <button class="btn ghost" id="btn-clear">Clear</button>
+      <span class="status" id="scratch-status" aria-live="polite"></span>
+    </div>
+  </div>
+
   <footer>Educational references for pharmacist practice. Confirm eligibility and product supply against the current Alberta Immunization Policy before administering.</footer>
 </main>
+<script>
+(function () {
+  var tabs = [document.getElementById('tab-refs'), document.getElementById('tab-scratch')];
+  function show(tab) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', on);
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    history.replaceState(null, '', tab.id === 'tab-scratch' ? '#scratch' : location.pathname);
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener('click', function () { show(t); });
+    t.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { var n = tabs[(i + 1) % 2]; show(n); n.focus(); }
+    });
+  });
+  if (location.hash === '#scratch') show(tabs[1]);
+
+  var box = document.getElementById('scratch-text');
+  var status = document.getElementById('scratch-status');
+  var undoBtn = document.getElementById('btn-undo');
+  var KEY = 'pharmref-scratch';
+  var before = null;
+  try { box.value = localStorage.getItem(KEY) || ''; } catch (e) {}
+  function save() { try { localStorage.setItem(KEY, box.value); } catch (e) {} }
+  function say(msg) { status.textContent = msg; clearTimeout(say.t); say.t = setTimeout(function () { status.textContent = ''; }, 2500); }
+  box.addEventListener('input', function () { save(); before = null; undoBtn.disabled = true; });
+
+  function flatten(text) {
+    return text
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .split('\n')
+      .map(function (line) {
+        return line
+          .replace(/^\s*(?:>\s*)+/, '')                         // quote markers
+          .replace(/^\s*#{1,6}\s+/, '')                         // headings
+          .replace(/^\s*(?:[-*+•◦▪▫‣⁃●○■□–—·∙➢➤►▶✓✔☐☑☒]\s*)+/, '') // bullets
+          .replace(/^\s*\[[ xX]\]\s*/, '')                      // checkboxes
+          .replace(/^\s*(?:\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?[ivxIVX]{1,4}[.)])\s+/, '') // 1. 1) a) iv.
+          .replace(/(\*\*|__|~~|`)/g, '')                      // bold, strike, code
+          .replace(/(^|\s)[*_](\S[^*_]*?)[*_](?=\s|$|[.,;:!?])/g, '$1$2') // italics
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')               // [text](link)
+          .replace(/^[-=_*]{3,}$/, '')                           // horizontal rules
+          .replace(/\s+/g, ' ')
+          .trim();
+      })
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+([.,;:!?])/g, '$1')
+      .trim();
+  }
+
+  document.getElementById('btn-convert').addEventListener('click', function () {
+    if (!box.value.trim()) { say('Nothing to convert'); return; }
+    before = box.value;
+    box.value = flatten(box.value);
+    save();
+    undoBtn.disabled = false;
+    say('Converted');
+  });
+  undoBtn.addEventListener('click', function () {
+    if (before === null) return;
+    box.value = before; before = null; undoBtn.disabled = true; save(); say('Restored');
+  });
+  document.getElementById('btn-copy').addEventListener('click', function () {
+    var done = function () { say('Copied'); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(box.value).then(done, function () { box.select(); document.execCommand('copy'); done(); });
+    } else { box.select(); document.execCommand('copy'); done(); }
+  });
+  document.getElementById('btn-clear').addEventListener('click', function () {
+    before = box.value; box.value = ''; save(); undoBtn.disabled = !before; say('Cleared');
+  });
+})();
+</script>
 </body>
 </html>
