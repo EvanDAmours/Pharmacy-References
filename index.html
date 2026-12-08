@@ -142,6 +142,8 @@
     <div class="lbl">Your text</div>
     <textarea id="lm-in" class="lm-text" spellcheck="true" placeholder="e.g. metformin 500 mg bid; ramipril 5mg daily, - atorvastatin 20 mg qhs&#10;* ASA 81 mg" aria-label="List input"></textarea>
     <div class="opts">
+      <label><input type="checkbox" id="lm-comma"> <strong>Split on commas</strong></label>
+      <label><input type="checkbox" id="lm-split" checked> Split on ; • and dashes</label>
       <label>Style
         <select id="lm-style">
           <option value="bullet">• Bullets</option>
@@ -169,8 +171,6 @@
           <option value="semi">Semicolons, period on last</option>
         </select>
       </label>
-      <label><input type="checkbox" id="lm-split" checked> Split on ; and •</label>
-      <label><input type="checkbox" id="lm-comma"> Also split on commas</label>
       <label><input type="checkbox" id="lm-dedupe" checked> Remove duplicates</label>
       <label><input type="checkbox" id="lm-sort"> Sort A–Z</label>
       <label><input type="checkbox" id="lm-blank"> Blank line between items</label>
