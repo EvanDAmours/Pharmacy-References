@@ -207,8 +207,14 @@
           <option value="panel">By panel, one line each</option>
           <option value="panel-single">By panel, single line</option>
           <option value="lines">One test per line</option>
-          <option value="bullets">• One test per line</option>
           <option value="single">All on one line</option>
+        </select>
+      </label>
+      <label>Bullets
+        <select id="lab-bullet">
+          <option value="dash">- Dashes</option>
+          <option value="dot">• Dots</option>
+          <option value="none">None</option>
         </select>
       </label>
       <label>Names
@@ -710,10 +716,11 @@
   }
 
   var labIn = $('lab-in'), labOut = $('lab-out');
-  var labOpts = ['lab-format', 'lab-names', 'lab-flags', 'lab-units', 'lab-ranges', 'lab-dates', 'lab-abn', 'lab-latest', 'lab-other'];
+  var labOpts = ['lab-format', 'lab-bullet', 'lab-names', 'lab-flags', 'lab-units', 'lab-ranges', 'lab-dates', 'lab-abn', 'lab-latest', 'lab-other'];
   var LABKEY = 'pharmref-labs-opts';
   try {
     var lo = JSON.parse(localStorage.getItem(LABKEY) || '{}');
+    if (lo['lab-format'] === 'bullets') lo['lab-format'] = 'lines';
     labOpts.forEach(function (id) { if (id in lo) { var el = $(id); el.type === 'checkbox' ? el.checked = lo[id] : el.value = lo[id]; } });
   } catch (e) {}
   function labSaveOpts() {
@@ -763,6 +770,7 @@
     });
     groups.sort(function (a, b) { return (b.sort || 0) - (a.sort || 0); });
 
+    var bullet = { dash: '- ', dot: '• ', none: '' }[$('lab-bullet').value] || '';
     var blocks = groups.map(function (g) {
       var items = g.items.slice().sort(sortItems), body;
       if (fmt === 'panel' || fmt === 'panel-single') {
@@ -771,9 +779,9 @@
           var inP = items.filter(function (r) { return r.def.panel === p; });
           if (inP.length) panels.push(p + ': ' + inP.map(item).join(', '));
         });
-        body = fmt === 'panel' ? panels.join('\n') : panels.join('; ');
+        body = fmt === 'panel' ? panels.map(function (x) { return bullet + x; }).join('\n') : panels.join('; ');
       } else if (fmt === 'single') body = items.map(item).join(', ');
-      else body = items.map(function (r) { return (fmt === 'bullets' ? '• ' : '') + item(r); }).join('\n');
+      else body = items.map(function (r) { return bullet + item(r); }).join('\n');
       if (!g.label) return body;
       return (fmt === 'single' || fmt === 'panel-single') ? g.label + ': ' + body : g.label + '\n' + body;
     });
