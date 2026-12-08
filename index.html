@@ -53,6 +53,14 @@
   .ignored summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
   .ignored pre { white-space: pre-wrap; font-size: 0.8rem; color: var(--muted); background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; max-height: 14rem; overflow: auto; }
   .tabs { overflow-x: auto; }
+  .manual { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+  .manual input, .manual select { font: inherit; min-width: 0; background: var(--surface); color: var(--fg); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; }
+  .manual select { grid-column: 1 / 3; }
+  .manual input:focus-visible, .manual select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -10px; }
+  .chips:empty { display: none; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: 999px; padding: 4px 6px 4px 12px; font-size: 0.9rem; }
+  .chip button { border: 0; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 999px; }
   .lbl { font-weight: 600; font-size: 0.9rem; margin-bottom: -12px; }
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600&family=Source+Sans+3:wght@400;600&display=swap">
@@ -223,6 +231,16 @@
       <label><input type="checkbox" id="lab-latest"> Latest result per test</label>
       <label><input type="checkbox" id="lab-other" checked> Include unrecognized tests</label>
     </div>
+    <div class="lbl">Add a result manually</div>
+    <div class="manual">
+      <input id="man-name" list="man-names" placeholder="Test (e.g. QTc)" aria-label="Test name" autocomplete="off">
+      <input id="man-value" placeholder="Value" aria-label="Value" autocomplete="off" inputmode="decimal">
+      <input id="man-unit" placeholder="Unit" aria-label="Unit" autocomplete="off">
+      <select id="man-flag" aria-label="Flag"><option value="">No flag</option><option value="up">↑ High</option><option value="down">↓ Low</option></select>
+      <button class="btn" id="man-add">Add</button>
+      <datalist id="man-names"></datalist>
+    </div>
+    <div class="chips" id="man-list"></div>
     <div class="lbl">Clean list <span class="status" id="lab-count"></span></div>
     <textarea id="lab-out" class="lm-text lm-out" readonly aria-label="Clean lab list"></textarea>
     <div class="actions">
@@ -404,6 +422,7 @@
     'co2|HCO3|Bicarbonate|Lytes|mmol/L|2|60|bicarbonate;bicarb;hco3;total co2;co2 total;co2, total;tco2;carbon dioxide;!CO2',
     'ag|AG|Anion gap|Lytes|mmol/L|-10|60|anion gap',
     'urea|Urea|Urea|Renal|mmol/L|0.3|100|urea;bun;blood urea nitrogen',
+    'crcl|CrCl|Creatinine clearance|Renal|mL/min|1|300|creatinine clearance;crcl;cockcroft-gault;cockcroft gault',
     'scr|SCr|Creatinine|Renal|µmol/L|10|2500|creatinine;creatinine, serum;serum creatinine;creat;scr;!Cr',
     'egfr|eGFR|eGFR|Renal|mL/min/1.73m²|1|200|egfr;estimated gfr;gfr estimated;gfr, estimated;estimated glomerular filtration rate;gfr',
     'ucr|UCr|Urine creatinine|Renal|mmol/L|0.5|60|urine creatinine;creatinine urine;creatinine, urine;creatinine random urine;creatinine, random urine',
@@ -469,6 +488,11 @@
     'bnp|BNP|BNP|Cardiac|ng/L|0|50000|bnp;b-type natriuretic peptide;brain natriuretic peptide',
     'ntprobnp|NT-proBNP|NT-proBNP|Cardiac|ng/L|0|100000|nt-probnp;nt probnp;ntprobnp;n-terminal pro-bnp;n-terminal probnp',
     'ck|CK|Creatine kinase|Cardiac|U/L|1|500000|creatine kinase;cpk;!CK',
+    'hr|HR|Heart rate|ECG|bpm|15|300|heart rate;ventricular rate;vent rate;!HR',
+    'pr|PR|PR interval|ECG|ms|40|600|pr interval;p-r interval;!PR',
+    'qrs|QRS|QRS duration|ECG|ms|30|300|qrs duration;qrs interval;qrsd;qrs',
+    'qt|QT|QT interval|ECG|ms|150|800|qt interval;!QT',
+    'qtc|QTc|QTc|ECG|ms|150|800|qtc interval;corrected qt interval;corrected qt;qt corrected;qtc bazett;qtc fridericia;qtcb;qtcf;qtc',
     'crp|CRP|CRP|Inflammatory|mg/L|0|1000|c-reactive protein;c reactive protein;hs-crp;hscrp;high sensitivity crp;crp',
     'esr|ESR|ESR|Inflammatory|mm/h|0|200|esr;erythrocyte sedimentation rate;sed rate',
     'pct|PCT|Procalcitonin|Inflammatory|µg/L|0|1000|procalcitonin;!PCT',
@@ -484,7 +508,7 @@
     'cbz|CBZ|Carbamazepine|Drug levels|µmol/L|1|200|carbamazepine;cbz',
     'tac|Tacrolimus|Tacrolimus|Drug levels|µg/L|0.5|100|tacrolimus;fk506'
   ];
-  var PANELS = ['Lytes', 'Renal', 'Glucose', 'Ca/Mg/PO4', 'Liver', 'Coag', 'CBC', 'Iron & vitamins', 'Thyroid', 'Lipids', 'Cardiac', 'Inflammatory', 'Drug levels', 'Other'];
+  var PANELS = ['Lytes', 'Renal', 'Glucose', 'Ca/Mg/PO4', 'Liver', 'Coag', 'CBC', 'Iron & vitamins', 'Thyroid', 'Lipids', 'Cardiac', 'ECG', 'Inflammatory', 'Drug levels', 'Other'];
   var DIFF = { neut: 1, lymph: 1, mono: 1, eos: 1, baso: 1, retic: 1 };
   var defs = LAB_DEFS.map(function (row, i) {
     var f = row.split('|');
@@ -508,7 +532,7 @@
     return cs ? aliasCS[t] : aliasCI[t.toLowerCase()];
   }
 
-  var UNIT_SRC = '(?:[µμu]mol|mmol|nmol|pmol)\\/L|mmol\\/mol|mg\\/mmol|(?:m|µ|μ|u|n|p)?g\\/(?:L|dL|mL)|(?:m|µ|μ|u)?I?U\\/(?:L|mL)|mU\\/L|mL\\/min(?:\\/1\\.73\\s?m(?:2|²|\\^2))?|(?:x|×|X)?\\s?10\\s?(?:\\^|E|e|\\*\\*?)?\\s?(?:9|12|⁹|¹²)\\s?\\/L|fL|fl|pg|L\\/L|mm\\/hr?|sec(?:onds)?|hours?|hour\\(s\\)|%';
+  var UNIT_SRC = '(?:[µμu]mol|mmol|nmol|pmol)\\/L|mmol\\/mol|mg\\/mmol|(?:m|µ|μ|u|n|p)?g\\/(?:L|dL|mL)|(?:m|µ|μ|u)?I?U\\/(?:L|mL)|mU\\/L|mL\\/min(?:\\/1\\.73\\s?m(?:2|²|\\^2))?|(?:x|×|X)?\\s?10\\s?(?:\\^|E|e|\\*\\*?)?\\s?(?:9|12|⁹|¹²)\\s?\\/L|fL|fl|pg|L\\/L|mm\\/hr?|sec(?:onds)?|ms|msec|bpm|beats\\/min|hours?|hour\\(s\\)|%';
   var UNIT_START = new RegExp('^\\s*(' + UNIT_SRC + ')(?![A-Za-z])');
   var UNIT_ANY = new RegExp('(?:^|[\\s(\\[])(' + UNIT_SRC + ')(?![A-Za-z])');
   var RANGE_SRC = '[<>≤≥]=?\\s*\\d+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*(?:-|–|—|to)\\s*\\d+(?:\\.\\d+)?';
@@ -555,6 +579,8 @@
     if (/^mL\/min\/1\.73/.test(u)) return 'mL/min/1.73m²';
     if (/^hour/.test(u)) return 'h';
     if (/^sec/.test(u)) return 's';
+    if (u === 'msec') return 'ms';
+    if (u === 'beats/min') return 'bpm';
     if (u === 'fl') return 'fL';
     if (u === 'mm/hr') return 'mm/h';
     return u.replace(/^[uμ](?=mol|g)/, 'µ');
@@ -700,6 +726,11 @@
     var showUnits = $('lab-units').checked, showRanges = $('lab-ranges').checked, showDates = $('lab-dates').checked;
     var parsed = parseLabs(labIn.value, $('lab-other').checked);
     var list = parsed.results;
+    var newest = null;
+    list.forEach(function (r) { if (r.date && (!newest || (r.date.sort || 0) > (newest.sort || 0))) newest = r.date; });
+    manual.forEach(function (m, i) {
+      list.push({ def: m.def, value: m.value, num: parseFloat(m.value), cmp: true, unit: m.unit, pct: false, range: '', flag: m.flag === 'up' ? 'H' : m.flag === 'down' ? 'L' : '', date: newest, seq: 100000 + i, manual: true });
+    });
     list.forEach(function (r) { r.dir = direction(r); r.id = r.def.key + (r.pct ? '%' : ''); });
     if ($('lab-latest').checked) {
       var best = {};
@@ -716,7 +747,7 @@
       if (r.pct) name += ' %';
       var unit = r.pct ? '' : (r.unit || r.def.unit);
       var s = name + ' ' + r.value;
-      if ((showUnits || r.def.key === 'fast') && unit) s += (unit === '%' ? '' : ' ') + unit;
+      if ((showUnits || r.def.key === 'fast' || (r.manual && r.def.panel === 'Other')) && unit) s += (unit === '%' ? '' : ' ') + unit;
       if (flags === 'arrows' && r.dir) s += r.dir === 'up' ? ' ↑' : r.dir === 'down' ? ' ↓' : ' *';
       if (flags === 'hl' && r.dir) s += r.dir === 'up' ? ' (H)' : r.dir === 'down' ? ' (L)' : ' (abn)';
       if (showRanges && r.range) s += ' [' + r.range + ']';
@@ -769,7 +800,44 @@
     if (!labOut.value) { labSay('Nothing to send'); return; }
     box.value = box.value ? box.value + '\n\n' + labOut.value : labOut.value; save(); show(tabs[1]); box.focus();
   });
-  $('lab-clear').addEventListener('click', function () { labIn.value = ''; labRender(); labIn.focus(); });
+  $('lab-clear').addEventListener('click', function () { labIn.value = ''; manual = []; drawManual(); labRender(); labIn.focus(); });
+
+  // Manual entries (kept only while the page is open, never saved)
+  var manual = [];
+  var nameMap = {};
+  defs.forEach(function (d) { nameMap[d.full.toLowerCase()] = d; nameMap[d.abbr.toLowerCase()] = d; });
+  $('man-names').innerHTML = defs.map(function (d) { return '<option value="' + d.full + '">' + d.abbr + '</option>'; }).join('');
+  function findDef(name) {
+    var t = name.trim().replace(/\s+/g, ' ');
+    return nameMap[t.toLowerCase()] || aliasCS[t] || aliasCI[t.toLowerCase()] || null;
+  }
+  $('man-name').addEventListener('change', function () {
+    var d = findDef(this.value);
+    if (d && !$('man-unit').value) $('man-unit').value = d.unit;
+  });
+  function drawManual() {
+    var wrap = $('man-list'); wrap.innerHTML = '';
+    manual.forEach(function (m, i) {
+      var c = document.createElement('span'); c.className = 'chip';
+      c.textContent = m.def.abbr + ' ' + m.value + (m.unit ? ' ' + m.unit : '') + (m.flag === 'up' ? ' ↑' : m.flag === 'down' ? ' ↓' : '');
+      var x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove ' + m.def.abbr);
+      x.addEventListener('click', function () { manual.splice(i, 1); drawManual(); labRender(); });
+      c.appendChild(x); wrap.appendChild(c);
+    });
+  }
+  function addManual() {
+    var name = $('man-name').value.trim(), value = $('man-value').value.trim();
+    if (!name || !value) { labSay(name ? 'Enter a value' : 'Enter a test name'); (name ? $('man-value') : $('man-name')).focus(); return; }
+    var d = findDef(name);
+    var def = d || { key: 'manual:' + name.toLowerCase(), abbr: name, full: name, panel: 'Other', unit: '', order: 1000 };
+    manual.push({ def: def, value: value, unit: normUnit($('man-unit').value.trim()) || def.unit, flag: $('man-flag').value });
+    $('man-name').value = ''; $('man-value').value = ''; $('man-unit').value = ''; $('man-flag').value = '';
+    drawManual(); labRender(); $('man-name').focus();
+  }
+  $('man-add').addEventListener('click', addManual);
+  ['man-name', 'man-value', 'man-unit'].forEach(function (id) {
+    $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addManual(); } });
+  });
   window.__parseLabs = parseLabs;
   labRender();
 })();
