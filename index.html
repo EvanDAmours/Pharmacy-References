@@ -62,6 +62,13 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: 999px; padding: 4px 6px 4px 12px; font-size: 0.9rem; }
   .chip button { border: 0; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 999px; }
   .lbl { font-weight: 600; font-size: 0.9rem; margin-bottom: -12px; }
+  .shot { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; background: var(--surface); border: 1.5px dashed var(--rule); border-radius: 8px; padding: 12px 14px; font-size: 0.92rem; color: var(--muted); }
+  .shot.over { border-color: var(--accent); background: var(--bg); }
+  .shot .btn { font-size: 0.92rem; padding: 6px 12px; }
+  .shot input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .shot .shot-msg { flex: 1 1 12rem; }
+  .shot progress { width: 100%; height: 6px; accent-color: var(--accent); }
+  .shot progress[hidden] { display: none; }
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600&family=Source+Sans+3:wght@400;600&display=swap">
 </head>
@@ -164,7 +171,13 @@
   </div>
 
   <div class="panel" id="panel-lists" role="tabpanel" aria-labelledby="tab-lists" hidden>
-    <p class="lede">Paste anything list-like (a run-on line, mixed bullets, uneven numbering) and get back one clean list with a consistent style. It updates as you type or change an option.</p>
+    <p class="lede">Paste anything list-like (a run-on line, mixed bullets, uneven numbering) or add a screenshot of one, and get back one clean list with a consistent style. It updates as you type or change an option.</p>
+    <div class="shot" id="lm-shot">
+      <button type="button" class="btn ghost" id="lm-shot-btn">📷 Add screenshot</button>
+      <input type="file" id="lm-shot-file" accept="image/*" multiple aria-label="Choose screenshot images">
+      <span class="shot-msg" id="lm-shot-msg">Or paste an image (Ctrl+V) or drop it here. The text is read on this page and added to your text below.</span>
+      <progress id="lm-shot-prog" max="1" value="0" hidden></progress>
+    </div>
     <div class="lbl">Your text</div>
     <textarea id="lm-in" class="lm-text" spellcheck="true" placeholder="e.g. metformin 500 mg bid; ramipril 5mg daily, - atorvastatin 20 mg qhs&#10;* ASA 81 mg" aria-label="List input"></textarea>
     <div class="opts">
@@ -213,6 +226,12 @@
 
   <div class="panel" id="panel-labs" role="tabpanel" aria-labelledby="tab-labs" hidden>
     <p class="lede">Paste results straight from the patient file. Test names, values, units, ranges and H/L flags are picked out; comments, footnotes, links and patient details are dropped. Everything runs on this page only, and pasted results are never saved.</p>
+    <div class="shot" id="lab-shot">
+      <button type="button" class="btn ghost" id="lab-shot-btn">📷 Add screenshot</button>
+      <input type="file" id="lab-shot-file" accept="image/*" multiple aria-label="Choose screenshot images">
+      <span class="shot-msg" id="lab-shot-msg">Or paste an image (Ctrl+V) or drop it here. The text is read on this page and added to the results below.</span>
+      <progress id="lab-shot-prog" max="1" value="0" hidden></progress>
+    </div>
     <div class="lbl">Pasted results</div>
     <textarea id="lab-in" class="lm-text" spellcheck="false" autocomplete="off" placeholder="Paste lab results here…" aria-label="Pasted lab results"></textarea>
     <div class="opts">
@@ -860,6 +879,104 @@
   ['man-name', 'man-value', 'man-unit'].forEach(function (id) {
     $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addManual(); } });
   });
+
+  // ---- Screenshots: read text from images (OCR) into List Maker or Labs ----
+  // Uses Tesseract.js, loaded only the first time an image is added. The image is read in this
+  // browser and is never uploaded; only the OCR program and its English data are downloaded.
+  var ocrWorker = null;
+  function loadOcr(onProg) {
+    if (ocrWorker) return ocrWorker;
+    ocrWorker = new Promise(function (res, rej) {
+      if (window.Tesseract) return res();
+      var sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+      sc.onload = res; sc.onerror = function () { rej(new Error('load')); };
+      document.head.appendChild(sc);
+    }).then(function () {
+      return Tesseract.createWorker('eng', 1, { logger: function (m) { if (ocrWorker.onProg) ocrWorker.onProg(m); } });
+    }).then(function (w) {
+      return w.setParameters({ preserve_interword_spaces: '1' }).then(function () { return w; });
+    });
+    ocrWorker.catch(function () { ocrWorker = null; });
+    return ocrWorker;
+  }
+  // Screenshots are often small text: scale up and turn grey, which reads far more accurately.
+  function prepImage(file) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var scale = Math.max(1, Math.min(3, 2000 / Math.max(img.width, 1)));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+        var g = c.getContext('2d');
+        g.imageSmoothingQuality = 'high';
+        g.filter = 'grayscale(1) contrast(1.2)';
+        g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url); res(c);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('image')); };
+      img.src = url;
+    });
+  }
+  function cleanOcr(t) {
+    return t.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')
+      .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\|/g, ' ').replace(/[ \t]{2,}/g, '  ').trim();
+  }
+  function setupShots(pfx, target, render, sayFn, isActive) {
+    var zone = $(pfx + '-shot'), file = $(pfx + '-shot-file'), msg = $(pfx + '-shot-msg'), prog = $(pfx + '-shot-prog');
+    var idle = msg.textContent, busy = false;
+    function setMsg(t) { msg.textContent = t; }
+    function run(files) {
+      files = [].filter.call(files || [], function (f) { return /^image\//.test(f.type); });
+      if (!files.length) { sayFn('That isn’t an image'); return; }
+      if (busy) { sayFn('Still reading the last image'); return; }
+      busy = true; prog.hidden = false; prog.value = 0;
+      var i = 0, got = 0;
+      function next() {
+        if (i >= files.length) {
+          busy = false; prog.hidden = true; setMsg(idle);
+          sayFn(got ? 'Read ' + got + (got === 1 ? ' image' : ' images') + ', check the text for misreads' : 'No text found');
+          return;
+        }
+        var f = files[i++], label = files.length > 1 ? ' (' + i + ' of ' + files.length + ')' : '';
+        setMsg('Getting the text reader ready' + label + '…');
+        loadOcr().then(function (w) {
+          ocrWorker.onProg = function (m) {
+            if (m.status === 'recognizing text') { setMsg('Reading text' + label + '…'); prog.value = m.progress || 0; }
+          };
+          return prepImage(f).then(function (c) { return w.recognize(c); });
+        }).then(function (r) {
+          var t = cleanOcr((r && r.data && r.data.text) || '');
+          if (t) {
+            got++;
+            target.value = target.value.replace(/\s+$/, '') ? target.value.replace(/\s+$/, '') + '\n' + t : t;
+            render();
+          }
+          next();
+        }).catch(function (e) {
+          busy = false; prog.hidden = true; setMsg(idle);
+          sayFn(e && e.message === 'load' ? 'Couldn’t load the text reader (network may block cdn.jsdelivr.net)' : 'Couldn’t read that image');
+        });
+      }
+      next();
+    }
+    $(pfx + '-shot-btn').addEventListener('click', function () { file.click(); });
+    file.addEventListener('change', function () { run(file.files); file.value = ''; });
+    zone.addEventListener('dragover', function (e) { e.preventDefault(); zone.classList.add('over'); });
+    zone.addEventListener('dragleave', function () { zone.classList.remove('over'); });
+    zone.addEventListener('drop', function (e) { e.preventDefault(); zone.classList.remove('over'); run(e.dataTransfer.files); });
+    target.addEventListener('drop', function (e) {
+      if (e.dataTransfer && [].some.call(e.dataTransfer.files || [], function (f) { return /^image\//.test(f.type); })) { e.preventDefault(); run(e.dataTransfer.files); }
+    });
+    document.addEventListener('paste', function (e) {
+      if (!isActive()) return;
+      var imgs = [].filter.call((e.clipboardData && e.clipboardData.files) || [], function (f) { return /^image\//.test(f.type); });
+      if (!imgs.length) return; // plain text pastes behave as before
+      e.preventDefault(); run(imgs);
+    });
+  }
+  setupShots('lm', lmIn, lmRender, lmSay, function () { return !$('panel-lists').hidden; });
+  setupShots('lab', labIn, labRender, labSay, function () { return !$('panel-labs').hidden; });
   window.__parseLabs = parseLabs;
   labRender();
 })();
